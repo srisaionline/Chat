@@ -102,6 +102,10 @@
       box-shadow: 0 0 8px #4ade80;
     }
 
+    .status-dot.waking {
+      background: #fb923c;
+    }
+
     .status-dot.offline {
       background: #f87171;
     }
@@ -495,7 +499,24 @@
       return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     }
 
+    async function pingApiHealth(baseUrl, timeoutMs = 4500) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${baseUrl}/api/health`, {
+          cache: "no-store",
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        return res.ok;
+      } catch {
+        clearTimeout(timer);
+        return false;
+      }
+    }
+
     async function loadServerUrl() {
+      let baseUrl = "";
       try {
         const res = await fetch(
           `https://api.github.com/repos/srisaionline/Chat/contents/url.json?t=${Date.now()}`,
@@ -508,29 +529,48 @@
         const meta = await res.json();
         const decoded = atob(meta.content.replace(/\n/g, ""));
         const data = JSON.parse(decoded);
-
         if (!data.api_url) throw new Error("api_url missing");
-        API_BASE = data.api_url.replace(/\/+$/, "");
-        serverStatus.textContent = "Server Online (Ready)";
-        statusDot.className = "status-dot online";
-        return true;
-      } catch (err) {
+        baseUrl = data.api_url.replace(/\/+$/, "");
+      } catch {
         try {
           const fallback = await fetch(
             `https://raw.githubusercontent.com/srisaionline/Chat/main/url.json?t=${Date.now()}`,
             { cache: "no-store" }
           );
           const data = await fallback.json();
-          API_BASE = data.api_url.replace(/\/+$/, "");
-          serverStatus.textContent = "Server Online (Ready)";
-          statusDot.className = "status-dot online";
-          return true;
+          baseUrl = (data.api_url || "").replace(/\/+$/, "");
         } catch {
-          serverStatus.textContent = "Server Offline";
-          statusDot.className = "status-dot offline";
-          return false;
+          baseUrl = "";
         }
       }
+
+      if (!baseUrl) {
+        serverStatus.textContent = "Server Offline";
+        statusDot.className = "status-dot offline";
+        return false;
+      }
+
+      API_BASE = baseUrl;
+      serverStatus.textContent = "Server waking up, please wait...";
+      statusDot.className = "status-dot waking";
+
+      // First quick check; if tunnel is still starting/waking up, retry once after a short pause
+      let alive = await pingApiHealth(API_BASE, 4500);
+      if (!alive) {
+        addMsg("⏳ <b>Server waking up, please wait a few seconds...</b>");
+        await new Promise(r => setTimeout(r, 3500));
+        alive = await pingApiHealth(API_BASE, 6000);
+      }
+
+      if (alive) {
+        serverStatus.textContent = "Server Online (Ready)";
+        statusDot.className = "status-dot online";
+        return true;
+      }
+
+      serverStatus.textContent = "Server Waking / Slow";
+      statusDot.className = "status-dot waking";
+      return true;
     }
 
     function addMsg(html, sender = "bot") {
@@ -727,6 +767,8 @@
           return;
         }
 
+        serverStatus.textContent = "Server Online (Ready)";
+        statusDot.className = "status-dot online";
         state.userPhone = data.phone;
         state.userName = data.name || "User";
         state.cardCost = Number(data.card_cost || 20);
@@ -735,7 +777,7 @@
         showServiceMenu();
       } catch (err) {
         loading.remove();
-        addMsg(`⚠️ ${SERVER_ERR_MSG}`);
+        addMsg(`⚠️ Server waking up or unreachable. Please wait a few seconds and try again.`);
         setInputEnabled(true, "Enter registered 10-digit Mobile Number");
       }
     }
